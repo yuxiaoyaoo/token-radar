@@ -14,7 +14,9 @@ implied value = 10^(7.0506 + 0.4691 x log10 TVL) x pre-token discount
 
 A slope under 1 is the whole point: value grows more slowly than TVL, so a protocol ten times larger is not worth ten times more.
 
-The fit was checked, and the page shows the check. Five-fold cross-validation scores it at R² 0.150 against -0.003 for the flat multiple the starter shipped; adding seven-day growth and age makes it worse (0.118), so those terms were dropped from the value. A separate logistic fit on TVL, growth, age and chain count scores how much like a live protocol each row looks, and is shown beside the value rather than multiplied into it. Every row also carries a bootstrap range: resampling the live protocols 400 times swings the slope from about 0.25 to 0.69, so a single figure would overstate what the snapshot knows.
+The fit was checked, and the page shows the check. Five-fold cross-validation scores it at R² 0.150 against -0.003 for the flat multiple the starter shipped; adding seven-day growth and age makes it worse (0.118), so those terms were dropped from the value.
+
+A separate logistic fit scores how much like a live protocol each row looks, and is shown beside the value rather than multiplied into it. It reads eight numeric signals (TVL, growth, age, chain count, name length, a version marker, and the protocol's TVL rank inside its category) plus 24 category dummies. That lifts AUC from 0.629 to 0.795, against 0.632 on a shuffled label and 0.116 Brier against 0.141 for always guessing the base rate. Two different held-out splits are reported — 0.686 on the last 30% of the snapshot and 0.814 on newer listings — so the number cannot rest on one lucky cut. Every row also carries a bootstrap range: resampling the live protocols 400 times swings the slope from about 0.25 to 0.69, so a single figure would overstate what the snapshot knows.
 
 The page is static: `main.ts` writes `data.js` beside it, and `dashboard/` renders the board, a detail view per protocol, the live tokens set aside and the model's own notes with no network.
 

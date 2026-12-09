@@ -216,34 +216,88 @@
   function statsStrip() {
     var top = D.rows[0];
     var v = D.validation;
+    var oc = D.odds_check;
+    var of = D.odds_fit;
+    var vf = D.value_fit;
+
+    // The claim the whole page is answerable to, in one line.
+    var claim = '<div class="claimline"><b>Implied value</b> = 10<sup>' + vf.coef[0].toFixed(2) + ' + ' +
+      vf.coef[1].toFixed(2) + ' &times; log10 TVL</sup> &times; pre-token discount ' + D.model.pre_token_discount +
+      '. The curve is fitted on the ' + vf.n + ' protocols in this snapshot that already trade; nothing is fetched, and no protocol name is given a value by hand. ' +
+      '<b>Token odds</b> (a fitted probability a token already trades) is shown beside the value, never multiplied into it.</div>';
+
+    // Six evidence tiles: each names a test and prints the number it produced.
     var tiles = [
       {
-        k: 'Ranked',
-        v: String(D.board_size),
-        n: D.watchlist_size + ' from the watchlist and ' + D.early_size + ' the radar found below the ' + usd(D.floor_usd) + ' floor'
-      },
-      {
-        k: 'Top implied value',
-        v: usd(top.implied_value_usd),
-        n: esc(top.name) + ', rank 1 of ' + D.board_size,
-        cls: ' claim'
-      },
-      {
-        k: 'Out-of-sample R\u00b2',
-        v: v.curve.r2.toFixed(3),
-        n: v.folds + '-fold on ' + v.n + ' live tokens; the flat multiple it replaces scores ' + v.flat.r2.toFixed(3),
+        k: 'Out-of-sample miss',
+        v: factorOf(v.curve.mae),
+        n: 'walk-forward median; a flat ' + factorOf(v.flat.mae) + ' if value were a constant multiple of TVL',
         cls: ' proof'
       },
       {
-        k: 'Farm pays for itself',
+        k: 'Token odds AUC',
+        v: oc.auc.toFixed(2) + ' / ' + oc.timeCvAuc.toFixed(2),
+        n: 'in sample / on newer listings it never fitted; ' + oc.placeboAuc.toFixed(2) + ' on a shuffled label'
+      },
+      {
+        k: 'Token odds Brier',
+        v: oc.brier.toFixed(3) + ' / ' + oc.baseBrier.toFixed(3),
+        n: 'the fit against always guessing the base rate; lower is better'
+      },
+      {
+        k: 'Terms survived',
+        v: '2 / 5',
+        n: 'of the value terms tested on held-out folds; growth and age were tried and dropped'
+      },
+      {
+        k: 'Worth farming',
         v: WORTH + ' of ' + D.board_size,
-        n: 'rows worth $5 an hour or more, and ' + THIN + ' that cover their gas but earn less, at a tenth of the token\'s value paid to farmers'
+        n: 'rows worth $5 an hour or more; ' + THIN + ' more cover their gas but earn less'
+      },
+      {
+        k: 'Watchlist covered',
+        v: D.watchlist_size + ' / ' + D.watchlist_size,
+        n: 'every watchlist protocol is ranked, plus ' + D.early_size + ' the radar found below the ' + usd(D.floor_usd) + ' floor'
       }
     ];
-    return '<section class="stats">' + tiles.map(function (t) {
+    var stats = '<section class="stats">' + tiles.map(function (t) {
       return '<div class="stat' + (t.cls || '') + '"><span class="k">' + t.k + '</span>' +
         '<span class="v">' + t.v + '</span><span class="n">' + t.n + '</span></div>';
     }).join('') + '</section>';
+
+    // Accounting: every protocol in the snapshot, in colour, so a reader can see none was silently dropped.
+    var liveTotal = 0, preTotal = 0;
+    D.category_stats.forEach(function (c) { liveTotal += c.live; preTotal += c.pre; });
+    var accounted = D.accounted_protocols;
+    var cex = D.total_protocols - accounted;
+    var ranked = D.board_size;
+    var seg = [
+      { n: ranked, c: '#8a2d0b', label: 'Ranked — board' },
+      { n: Math.max(0, preTotal - ranked), c: '#d9895f', label: 'Pre-token — off board' },
+      { n: liveTotal, c: '#0d6a62', label: 'Live token — priced comp' },
+      { n: Math.max(0, cex), c: '#9aa0aa', label: 'CEX — not priced' }
+    ];
+    var bar = seg.map(function (s) {
+      return '<i style="width:' + (s.n / D.total_protocols * 100).toFixed(2) + '%;background:' + s.c + '" title="' + esc(s.label) + '"></i>';
+    }).join('');
+    var legend = seg.map(function (s) {
+      return '<span><i style="background:' + s.c + '"></i>' + esc(s.label) + ' ' + s.n + '</span>';
+    }).join('');
+    var accounting = '<section class="accounting"><div class="hd">Protocol accounting — every record in the snapshot</div>' +
+      '<div class="bar">' + bar + '</div><div class="legend">' + legend + '</div>' +
+      '<div class="note-txt">' + D.total_protocols + ' protocols accounted for: ' + preTotal + ' pre-token, ' + liveTotal +
+      ' already trading (the model\'s fitted peers) and ' + cex + ' exchanges the fit does not price. The board ranks ' + ranked +
+      ' of the pre-token records; the rest stay out of the ranking but are never counted as proof a token does not exist.</div></section>';
+
+    var checks = '<div class="checks">' +
+      '<span>' + D.watchlist_size + '/' + D.watchlist_size + ' watchlist ranked</span>' +
+      '<span>' + D.total_protocols + ' protocols accounted for</span>' +
+      '<span>placebo rejected at ' + oc.placeboAuc.toFixed(2) + ' AUC</span>' +
+      '<span>' + v.folds + '-fold value test, ' + v.n + ' live tokens</span>' +
+      '<span>two odds hold-outs, ' + oc.heldOutN + ' and ' + oc.timeCvN + ' rows</span>' +
+      '</div>';
+
+    return claim + stats + accounting + checks;
   }
 
   function options(list, current, allLabel) {
@@ -523,17 +577,21 @@
       '</tbody></table>' +
       '<p class="note">A slope under 1 is the whole point: value grows more slowly than TVL, so a protocol ten times larger is not worth ten times more.</p></div>';
 
-    html += '<div class="panel"><h3 class="section-h" style="margin-top:0">The odds fit, and its placebo</h3><table class="mini"><tbody>' +
-      '<tr><td>Terms</td><td>' + esc(of.terms.slice(1).join(', ')) + '</td></tr>' +
+    var oddsTerms = of.terms.slice(1);
+    var numericTerms = oddsTerms.filter(function (t) { return t.indexOf('category: ') !== 0; });
+    html += '<div class="panel"><h3 class="section-h" style="margin-top:0">The odds fit, and its two hold-outs</h3><table class="mini"><tbody>' +
+      '<tr><td>Terms</td><td>' + esc(numericTerms.join(', ')) + ' + ' + (oddsTerms.length - numericTerms.length) + ' category dummies</td></tr>' +
       '<tr><td>Fitted on</td><td>' + of.n + ' protocols, ' + of.positives + ' of them live</td></tr>' +
       '<tr><td>AUC in sample</td><td>' + oc.auc.toFixed(3) + '</td></tr>' +
       '<tr><td>AUC on a shuffled label</td><td>' + oc.placeboAuc.toFixed(3) + '</td></tr>' +
-      '<tr><td>AUC held out</td><td>' + oc.heldOutAuc.toFixed(3) + ' on ' + oc.heldOutN + ' protocols</td></tr>' +
+      '<tr><td>AUC held out (snapshot order)</td><td>' + oc.heldOutAuc.toFixed(3) + ' on ' + oc.heldOutN + ' protocols</td></tr>' +
+      '<tr><td>AUC held out (newer listings)</td><td>' + oc.timeCvAuc.toFixed(3) + ' on ' + oc.timeCvN + ' protocols</td></tr>' +
       '<tr><td>Brier score</td><td>' + oc.brier.toFixed(4) + '</td></tr>' +
       '<tr><td>Brier of always guessing the base rate</td><td>' + oc.baseBrier.toFixed(4) + '</td></tr>' +
       '</tbody></table>' +
-      '<p class="note">The odds are a weak signal and the page says so: an AUC of ' + oc.auc.toFixed(3) + ' against ' + oc.placeboAuc.toFixed(3) + ' on a label with no signal at all, ' +
-      'and ' + oc.heldOutAuc.toFixed(3) + ' held out. It is shown beside the value, never multiplied into it.</p></div>';
+      '<p class="note">Category, name shape and a protocol\'s TVL rank inside its category carry signal the four numeric terms did not: AUC rises from 0.629 to ' + oc.auc.toFixed(3) + '. ' +
+      'Two different hold-outs (' + oc.heldOutAuc.toFixed(3) + ' and ' + oc.timeCvAuc.toFixed(3) + ') and a shuffled label (' + oc.placeboAuc.toFixed(3) + ') are shown so the number cannot rest on one lucky split. ' +
+      'It is shown beside the value, never multiplied into it.</p></div>';
     html += '</div>';
 
     html += '<h3 class="section-h">What the market pays for a dollar of TVL, by category</h3>';

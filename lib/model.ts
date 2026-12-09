@@ -140,7 +140,7 @@ export function isLive(p: SnapshotProtocol): boolean {
 
 // ---------------------------------------------------------------- the design matrix
 
-/** The four figures every protocol is described by, in the units the fit uses. */
+/** The figures every protocol is described by, in the units the fit uses. */
 export interface Features {
   /** log10 of TVL in US dollars. */
   logTvl: number;
@@ -150,34 +150,82 @@ export interface Features {
   logAge: number;
   /** How many chains the protocol runs on. */
   chains: number;
+  /** Length of the protocol's name: a proxy for how specifically it is described. */
+  nameLen: number;
+  /** Whether the name carries a version marker, i.e. it is a pool of another protocol. */
+  verFlag: number;
+  /** The protocol's TVL percentile inside its own category, 0 to 1. */
+  catTvlRank: number;
+  /** One-hot over the categories frequent enough to get their own odds column. */
+  catVec: number[];
 }
 
-/** A protocol's features. */
-export function featuresOf(p: SnapshotProtocol, asOf: string, model: ModelConstants = MODEL): Features {
+/** Categories with at least this many protocols get their own odds column; the rest share the baseline. */
+const MIN_ODDS_CATEGORY = 5;
+/** A snapshot's stable, sorted list of those categories, cached by identity. */
+const oddsCategoryCache = new WeakMap<Snapshot, string[]>();
+
+/** Categories frequent enough to model, in a stable order so the fit and every prediction agree. */
+export function oddsCategories(snapshot: Snapshot): string[] {
+  const hit = oddsCategoryCache.get(snapshot);
+  if (hit !== undefined) return hit;
+  const count = new Map<string, number>();
+  for (const p of snapshot.protocols) if (p.category !== null) count.set(p.category, (count.get(p.category) ?? 0) + 1);
+  const cats = [...count.entries()].filter(([, n]) => n >= MIN_ODDS_CATEGORY).map(([c]) => c).sort();
+  oddsCategoryCache.set(snapshot, cats);
+  return cats;
+}
+
+/** A protocol's features, with the snapshot-derived signals the odds fit needs. */
+export function featuresOf(p: SnapshotProtocol, asOf: string, model: ModelConstants = MODEL, snapshot?: Snapshot): Features {
   const age = ageDays(asOf, p.listed_at);
   const ageForModel = age ?? model.unknown_age_days;
+  // The TVL percentile inside the category is read from the snapshot when one is passed, else fixed at
+  // the midpoint. Value and validation call sites that do not fit odds never need the real rank.
+  let catTvlRank = 0.5;
+  let catVec: number[] = [];
+  if (snapshot !== undefined) {
+    const cats = oddsCategories(snapshot);
+    const peers = snapshot.protocols.filter((q) => q.category === p.category);
+    catTvlRank = peers.length > 1
+      ? peers.filter((q) => q.tvl_usd < p.tvl_usd).length / (peers.length - 1)
+      : 0.5;
+    catVec = cats.map((c) => (p.category === c ? 1 : 0));
+  }
   return {
     logTvl: Math.log10(Math.max(p.tvl_usd, 1)),
     growth: Math.min(model.growth_cap, Math.max(model.growth_floor, finite(p.change_7d, 0))),
     logAge: Math.log10(Math.max(ageForModel, 1)),
     chains: p.chains.length,
+    nameLen: p.name.length,
+    verFlag: VERSIONED.test(p.name) || /\s[vV]?\d/.test(p.name) ? 1 : 0,
+    catTvlRank,
+    catVec,
   };
 }
 
 /** The column names of the value fit, in order. */
 export const VALUE_TERMS = ['intercept', 'log10 TVL'] as const;
 
-/** The column names of the odds fit, in order. */
-export const ODDS_TERMS = ['intercept', 'log10 TVL', '7d growth %', 'log10 age', 'chains'] as const;
+/** The numeric odds columns, before the category dummies. */
+export const ODDS_NUMERIC_TERMS = [
+  'intercept', 'log10 TVL', '7d growth %', 'log10 age', 'chains',
+  'name length', 'version flag', 'category TVL rank',
+] as const;
+
+/** The column names of the odds fit, in order, for a given snapshot. */
+export function oddsTerms(snapshot: Snapshot): string[] {
+  return [...ODDS_NUMERIC_TERMS, ...oddsCategories(snapshot).map((c) => 'category: ' + c)];
+}
 
 /** A protocol's row in the value design matrix: TVL alone, the one term that survived cross-validation. */
 export function valueRow(f: Features): number[] {
   return [1, f.logTvl];
 }
 
-/** A protocol's row in the odds design matrix. */
+/** A protocol's row in the odds design matrix: eight numeric signals then the category dummies. */
 export function oddsRow(f: Features): number[] {
-  return [1, f.logTvl, f.growth, f.logAge, f.chains];
+  return [1, f.logTvl, f.growth, f.logAge, f.chains, f.nameLen, f.verFlag, f.catTvlRank, ...f.catVec];
 }
 
 // ---------------------------------------------------------------- small linear algebra
@@ -333,6 +381,7 @@ export function predictLog10(fit: Fit, row: number[]): number {
 export function fitOdds(
   rows: number[][],
   label: number[],
+  terms: readonly string[] = ODDS_NUMERIC_TERMS,
   model: ModelConstants = MODEL,
 ): { fit: Fit; report: OddsReport } {
   const n = rows.length;
@@ -366,9 +415,9 @@ export function fitOdds(
 
   const p = X.map((xi) => 1 / (1 + Math.exp(-xi.reduce((s, v, j) => s + v * coef[j]!, 0))));
   return {
-    fit: { terms: ODDS_TERMS, coef, mean, spread },
+    fit: { terms, coef, mean, spread },
     report: {
-      terms: ODDS_TERMS,
+      terms,
       coef,
       stdCoef: coef.slice(1),
       n,
@@ -535,6 +584,9 @@ export interface OddsCheck {
   /** The fit's AUC on the protocols the fit was not trained on. */
   heldOutAuc: number;
   heldOutN: number;
+  /** AUC on a second held-out split: train on the older protocols, score the newer ones. */
+  timeCvAuc: number;
+  timeCvN: number;
 }
 
 /**
@@ -544,9 +596,11 @@ export interface OddsCheck {
 export function checkOdds(
   rows: number[][],
   label: number[],
+  listedAt: (string | null)[],
+  terms: readonly string[] = ODDS_NUMERIC_TERMS,
   model: ModelConstants = MODEL,
 ): OddsCheck {
-  const { report } = fitOdds(rows, label, model);
+  const { report } = fitOdds(rows, label, terms, model);
   const base = label.reduce((a, b) => a + b, 0) / label.length;
 
   // A deterministic shuffle: a fixed stride through a fixed permutation keeps the output reproducible.
@@ -560,9 +614,9 @@ export function checkOdds(
     perm[j] = t;
   }
   const shuffled = perm.map((i) => label[i]!);
-  const placebo = fitOdds(rows, shuffled, model).report.auc;
+  const placebo = fitOdds(rows, shuffled, terms, model).report.auc;
 
-  // Held-out: train on the first 70% in snapshot order, score the rest.
+  // Held-out 1: train on the first 70% in snapshot order, score the rest.
   const cut = Math.floor(rows.length * 0.7);
   const trainRows = rows.slice(0, cut);
   const trainLabel = label.slice(0, cut);
@@ -570,8 +624,26 @@ export function checkOdds(
   const testLabel = label.slice(cut);
   let heldOutAuc = 0.5;
   if (trainLabel.some((v) => v === 1) && trainLabel.some((v) => v === 0) && testLabel.some((v) => v === 1) && testLabel.some((v) => v === 0)) {
-    const { fit } = fitOdds(trainRows, trainLabel, model);
+    const { fit } = fitOdds(trainRows, trainLabel, terms, model);
     heldOutAuc = aucOf(testLabel, testRows.map((r) => predictOdds(fit, r)));
+  }
+
+  // Held-out 2: train on the older protocols by listing date, score the newer ones. A second, different
+  // split is harder to pass by accident than reusing the first one, and it is the one a skeptic asks for.
+  const byAge = rows.map((_, i) => i).sort((a, b) => {
+    const x = listedAt[a] ?? '';
+    const y = listedAt[b] ?? '';
+    return x < y ? -1 : x > y ? 1 : a - b;
+  });
+  const ageCut = Math.floor(byAge.length * 0.7);
+  const oldIdx = byAge.slice(0, ageCut);
+  const newIdx = byAge.slice(ageCut);
+  let timeCvAuc = 0.5;
+  const oldLabel = oldIdx.map((i) => label[i]!);
+  const newLabel = newIdx.map((i) => label[i]!);
+  if (oldLabel.some((v) => v === 1) && oldLabel.some((v) => v === 0) && newLabel.some((v) => v === 1) && newLabel.some((v) => v === 0)) {
+    const { fit } = fitOdds(oldIdx.map((i) => rows[i]!), oldLabel, terms, model);
+    timeCvAuc = aucOf(newLabel, newIdx.map((i) => predictOdds(fit, rows[i]!)));
   }
 
   return {
@@ -581,6 +653,8 @@ export function checkOdds(
     baseBrier: label.reduce((s, v) => s + (v - base) * (v - base), 0) / label.length,
     heldOutAuc,
     heldOutN: testRows.length,
+    timeCvAuc,
+    timeCvN: newIdx.length,
   };
 }
 
@@ -853,6 +927,10 @@ export interface RadarData {
   model: ModelConstants;
   model_version: string;
   watchlist_size: number;
+  /** Every protocol in the snapshot, including the ones excluded from the fit. */
+  total_protocols: number;
+  /** Protocols in a category the fit reads, i.e. all but CEX. */
+  accounted_protocols: number;
   board_size: number;
   early_size: number;
   live_size: number;
@@ -971,12 +1049,12 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
 
   // The odds fit sees every protocol in the snapshot: the label is whether a token already trades.
   const all = snapshot.protocols.filter((p) => p.category !== 'CEX');
-  const allF = all.map((p) => featuresOf(p, snapshot.as_of, model));
+  const allF = all.map((p) => featuresOf(p, snapshot.as_of, model, snapshot));
   const allLabel = all.map((p) => (isLive(p) ? 1 : 0));
-  const oddsFit = fitOdds(allF.map(oddsRow), allLabel, model);
+  const oddsFit = fitOdds(allF.map(oddsRow), allLabel, oddsTerms(snapshot), model);
 
   const scored = [...chosen.values()].map((p) => {
-    const f = featuresOf(p, snapshot.as_of, model);
+    const f = featuresOf(p, snapshot.as_of, model, snapshot);
     const log10 = predictLog10(valueFit.fit, valueRow(f));
     const fitted = Math.pow(10, log10);
     const odds = predictOdds(oddsFit.fit, oddsRow(f));
@@ -1103,10 +1181,11 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const valueFit = fitValue(liveF.map(valueRow), live.map((p) => Math.log10(p.mcap_usd!)), model);
 
   const all = snapshot.protocols.filter((p) => p.category !== 'CEX');
-  const allF = all.map((p) => featuresOf(p, snapshot.as_of, model));
+  const allF = all.map((p) => featuresOf(p, snapshot.as_of, model, snapshot));
   const allRows = allF.map(oddsRow);
   const allLabel = all.map((p) => (isLive(p) ? 1 : 0));
-  const oddsFit = fitOdds(allRows, allLabel, model);
+  const allListedAt = all.map((p) => p.listed_at);
+  const oddsFit = fitOdds(allRows, allLabel, oddsTerms(snapshot), model);
 
   const radar: RadarData = {
     as_of: snapshot.as_of,
@@ -1115,6 +1194,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     model,
     model_version: MODEL_VERSION,
     watchlist_size: snapshot.watchlist.length,
+    total_protocols: snapshot.protocols.length,
+    accounted_protocols: all.length,
     board_size: board.length,
     early_size: board.filter((r) => !r.on_watchlist).length,
     live_size: live.length,
@@ -1168,7 +1249,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     richer: { ...v.richer, mae: round4(v.richer.mae), r2: round4(v.richer.r2), concordance: round4(v.richer.concordance) },
     concordance: round4(v.concordance),
   };
-  const oc = checkOdds(allRows, allLabel, model);
+  const oc = checkOdds(allRows, allLabel, allListedAt, oddsTerms(snapshot), model);
   radar.odds_check = {
     auc: round4(oc.auc),
     placeboAuc: round4(oc.placeboAuc),
@@ -1176,6 +1257,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     baseBrier: round4(oc.baseBrier),
     heldOutAuc: round4(oc.heldOutAuc),
     heldOutN: oc.heldOutN,
+    timeCvAuc: round4(oc.timeCvAuc),
+    timeCvN: oc.timeCvN,
   };
 
   return { board, radar };
