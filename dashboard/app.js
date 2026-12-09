@@ -1,6 +1,7 @@
 /* Token Radar page logic. Reads window.RADAR, the dataset main.ts writes beside this page, and renders
    four views from it: the ranked board with its filters, one detail view per protocol, the protocols
-   whose token already trades, and the model's own notes. No framework, no network, no build step. */
+   whose token already trades, and the model's own notes with the tests it passed. No framework, no
+   network, no build step. */
 
 (function () {
   'use strict';
@@ -61,6 +62,12 @@
     return n === null || n === undefined ? 'not recorded' : n + ' days';
   }
 
+  /** A log10 error as the factor it stands for: 0.55 becomes "3.6x". */
+  function factorOf(log10err) {
+    var f = Math.pow(10, log10err);
+    return (f >= 10 ? f.toFixed(0) : f.toFixed(1)) + 'x';
+  }
+
   function chainsText(list) {
     if (!list || list.length === 0) return 'no chain recorded';
     if (list.length <= 3) return list.join(', ');
@@ -74,7 +81,8 @@
     tvl: { label: 'TVL', get: function (r) { return r.tvl_usd; } },
     change: { label: '7d change', get: function (r) { return r.change_7d === null ? -Infinity : r.change_7d; } },
     age: { label: 'Age', get: function (r) { return r.age_days === null ? -1 : r.age_days; } },
-    multiple: { label: 'Peer multiple', get: function (r) { return r.peer_multiple; } },
+    odds: { label: 'Token odds', get: function (r) { return r.odds_token; } },
+    net: { label: 'Net per hour', get: function (r) { return r.farm_economics.net_per_hour; } },
     name: { label: 'Protocol', get: function (r) { return r.name.toLowerCase(); }, text: true }
   };
 
@@ -86,7 +94,7 @@
     { v: 1e9, label: 'at least $1B' }
   ];
 
-  var state = { view: 'board', arg: '', q: '', cat: '', chain: '', min: 0, watch: false, grow: false, sort: 'implied', dir: 'desc' };
+  var state = { view: 'board', arg: '', q: '', cat: '', chain: '', min: 0, watch: false, grow: false, worth: false, sort: 'implied', dir: 'desc' };
 
   /** The hash as {view, arg, params}: #/board?cat=Lending, #/protocol/<slug>, #/live, #/model. */
   function parseHash() {
@@ -117,6 +125,7 @@
     state.min = Number(p.min || 0) || 0;
     state.watch = p.watch === '1';
     state.grow = p.grow === '1';
+    state.worth = p.worth === '1';
     state.sort = SORTS[p.sort] ? p.sort : 'implied';
     state.dir = p.dir === 'asc' ? 'asc' : 'desc';
   }
@@ -133,6 +142,7 @@
     if (s.min) qs.push('min=' + s.min);
     if (s.watch) qs.push('watch=1');
     if (s.grow) qs.push('grow=1');
+    if (s.worth) qs.push('worth=1');
     if (s.sort !== 'implied') qs.push('sort=' + s.sort);
     if (s.dir !== 'desc') qs.push('dir=' + s.dir);
     var path = s.view === 'protocol' ? '/protocol/' + encodeURIComponent(s.arg) : '/' + s.view;
@@ -159,6 +169,8 @@
   var BY_SLUG = {};
   D.rows.forEach(function (r) { BY_SLUG[r.slug] = r; });
   var TOP_IMPLIED = D.rows.length > 0 ? D.rows[0].implied_value_usd : 1;
+  var WORTH = D.rows.filter(function (r) { return r.farm_economics.verdict === 'worth it'; }).length;
+  var THIN = D.rows.filter(function (r) { return r.farm_economics.verdict === 'thin'; }).length;
 
   /* ------------------------------------------------------------------ the board */
 
@@ -170,6 +182,7 @@
       if (state.min && r.implied_value_usd < state.min) return false;
       if (state.watch && !r.on_watchlist) return false;
       if (state.grow && !(r.change_7d !== null && r.change_7d > 0)) return false;
+      if (state.worth && r.farm_economics.verdict !== 'worth it') return false;
       if (q) {
         var hay = (r.name + ' ' + r.slug + ' ' + (r.category || '') + ' ' + r.chains.join(' ')).toLowerCase();
         if (hay.indexOf(q) < 0) return false;
@@ -196,11 +209,13 @@
     if (state.min) out.push('implied value ' + usd(state.min) + ' or more');
     if (state.watch) out.push('watchlist only');
     if (state.grow) out.push('growing this week');
+    if (state.worth) out.push('worth $5 an hour or more');
     return out;
   }
 
   function statsStrip() {
     var top = D.rows[0];
+    var v = D.validation;
     var tiles = [
       {
         k: 'Ranked',
@@ -214,14 +229,15 @@
         cls: ' claim'
       },
       {
-        k: 'Market multiple',
-        v: mult(D.market_multiple),
-        n: 'median market cap over TVL across ' + D.market_peers + ' protocols that already trade'
+        k: 'Out-of-sample R\u00b2',
+        v: v.curve.r2.toFixed(3),
+        n: v.folds + '-fold on ' + v.n + ' live tokens; the flat multiple it replaces scores ' + v.flat.r2.toFixed(3),
+        cls: ' proof'
       },
       {
-        k: 'Set aside',
-        v: String(D.live_size),
-        n: 'protocols whose token already trades: the board prices none of them'
+        k: 'Farm pays for itself',
+        v: WORTH + ' of ' + D.board_size,
+        n: 'rows worth $5 an hour or more, and ' + THIN + ' that cover their gas but earn less, at a tenth of the token\'s value paid to farmers'
       }
     ];
     return '<section class="stats">' + tiles.map(function (t) {
@@ -252,6 +268,7 @@
       '<div class="field"><label for="f-min">Implied value</label><select id="f-min">' + mins + '</select></div>' +
       '<label class="toggle"><input type="checkbox" id="f-watch"' + (state.watch ? ' checked' : '') + '> Watchlist only</label>' +
       '<label class="toggle"><input type="checkbox" id="f-grow"' + (state.grow ? ' checked' : '') + '> Growing this week</label>' +
+      '<label class="toggle"><input type="checkbox" id="f-worth"' + (state.worth ? ' checked' : '') + '> Worth $5 an hour or more</label>' +
       '<button class="btn" id="f-reset" type="button">Reset</button>' +
       '</div>' +
       '<div class="bar-line"><span class="count" id="count"></span><span class="af" id="af"></span></div>' +
@@ -265,9 +282,13 @@
       '" type="button" data-sort="' + key + '">' + label + arrow + '</button></th>';
   }
 
+  function verdictClass(v) {
+    return v === 'worth it' ? 'good' : v === 'thin' ? 'mid' : 'bad';
+  }
+
   function rowHtml(r) {
     var width = Math.max(2, Math.round((r.implied_value_usd / TOP_IMPLIED) * 100));
-    var capital = planTotals(r.farm_plan).capital;
+    var e = r.farm_economics;
     return '<tr data-slug="' + esc(r.slug) + '">' +
       '<td class="num rank">' + r.rank + '</td>' +
       '<td class="proto"><a class="name" href="#/protocol/' + encodeURIComponent(r.slug) + '">' + esc(r.name) + '</a>' +
@@ -275,12 +296,13 @@
       '<td class="num">' + usd(r.tvl_usd) + '</td>' +
       '<td class="num ' + signClass(r.change_7d) + '">' + (r.change_7d === null ? '\u2014' : pct(r.change_7d)) + '</td>' +
       '<td class="num">' + (r.age_days === null ? '\u2014' : r.age_days + 'd') + '</td>' +
-      '<td class="num" title="' + esc(r.peer_category) + ', ' + r.peer_count + ' live peers">' + mult(r.peer_multiple) + '</td>' +
+      '<td class="num" title="how much like a protocol that already trades this one looks">' + (r.odds_token * 100).toFixed(1) + '%</td>' +
       '<td class="num claim-cell"><span class="v">' + usd(r.implied_value_usd) + '</span>' +
+      '<span class="rng">' + usd(r.value_low) + ' \u2013 ' + usd(r.value_high) + '</span>' +
       '<span class="bar"><i style="width:' + width + '%"></i></span></td>' +
-      '<td class="plan-cell"><span class="chip ' + (r.on_watchlist ? 'watch' : 'early') + '">' +
-      (r.on_watchlist ? 'watchlist' : 'below floor') + '</span>' +
-      '<span class="chip">' + r.farm_plan.length + ' steps' + (capital === null ? '' : ', $' + capital) + '</span></td>' +
+      '<td class="num plan-cell"><span class="net ' + verdictClass(e.verdict) + '">' +
+      (e.net_per_hour >= 0 ? '+' : '') + e.net_per_hour.toFixed(2) + '/h</span>' +
+      '<span class="sub">$' + e.capital_usd + ' for ' + e.hold_days + 'd</span></td>' +
       '</tr>';
   }
 
@@ -295,10 +317,10 @@
       sortHead('tvl', 'TVL', true) +
       sortHead('change', '7d', true) +
       sortHead('age', 'Age', true) +
-      sortHead('multiple', 'Peer multiple', true) +
+      sortHead('odds', 'Token odds', true) +
       '<th class="num"><button class="sort' + (state.sort === 'implied' ? ' on' : '') +
-      '" type="button" data-sort="implied">Implied value</button></th>' +
-      '<th><span class="sort">Farm plan</span></th>' +
+      '" type="button" data-sort="implied">Implied value, with its range</button></th>' +
+      sortHead('net', 'Farm net per hour', true) +
       '</tr></thead><tbody>' + rows.map(rowHtml).join('') + '</tbody></table></div>';
   }
 
@@ -324,20 +346,6 @@
 
   /* ------------------------------------------------------------------ the detail view */
 
-  /** Capital, gas and holding time read back out of the plan's own cost and time strings. */
-  function planTotals(plan) {
-    var out = { capital: null, gas: 0, hold: null };
-    plan.forEach(function (s) {
-      var c = s.cost.match(/\$(\d+) of capital/);
-      if (c) out.capital = Number(c[1]);
-      var g = s.cost.match(/\$(\d+) of gas/);
-      if (g) out.gas += Number(g[1]);
-      var d = s.time.match(/^(\d+) days$/);
-      if (d) out.hold = Number(d[1]);
-    });
-    return out;
-  }
-
   function factor(k, v, n, cls) {
     return '<div class="fac' + (cls || '') + '"><span class="k">' + k + '</span><span class="v">' + v +
       '</span><span class="n">' + n + '</span></div>';
@@ -351,19 +359,8 @@
       return;
     }
     var m = D.model;
-    var totals = planTotals(row.farm_plan);
-    var peerNote = row.peer_count === 0
-      ? 'no live peer in this category, so the market multiple stands in'
-      : row.peer_blended
-        ? row.peer_count + ' live ' + esc(row.peer_category) + ' peer' + (row.peer_count === 1 ? '' : 's') +
-          ', too few to trust alone, so the multiple is shrunk toward the market\'s in log space'
-        : row.peer_count + ' live ' + esc(row.peer_category) + ' peers already trade';
-    var growthNote = row.change_7d === null
-      ? 'no seven-day change reported, so growth counts as flat'
-      : pct(row.change_7d) + ' of TVL over seven days, weighted ' + m.growth_weight;
-    var maturityNote = row.age_days === null
-      ? 'no listing date, so ' + m.unknown_age_days + ' days stand in'
-      : row.age_days + ' days tracked with no token';
+    var vf = D.value_fit;
+    var e = row.farm_economics;
 
     var neighbours = [];
     var prev = D.rows[row.rank - 2];
@@ -386,44 +383,58 @@
 
     html += '<h3 class="section-h">How the implied value is built</h3>';
     html += '<div class="eq">' +
-      factor('TVL', usd(row.tvl_usd), usdFull(row.tvl_usd) + ' the snapshot records') +
+      factor('log10 TVL', Math.log10(row.tvl_usd).toFixed(3), usdFull(row.tvl_usd) + ' the snapshot records') +
       '<span class="op">\u00d7</span>' +
-      factor('Peer multiple', mult(row.peer_multiple), peerNote) +
+      factor('Slope', vf.coef[1].toFixed(4), 'fitted on the ' + vf.n + ' protocols that already trade, by Huber IRLS') +
+      '<span class="op">+</span>' +
+      factor('Intercept', vf.coef[0].toFixed(4), 'the level the fit puts on a protocol of one dollar') +
+      '<span class="op">=</span>' +
+      factor('Fitted value', usd(row.fitted_value_usd), usdFull(row.fitted_value_usd) + ' if a token traded today') +
       '<span class="op">\u00d7</span>' +
       factor('Pre-token discount', String(m.pre_token_discount), 'no token yet: dilution, and the risk that none comes') +
-      '<span class="op">\u00d7</span>' +
-      factor('Growth', row.growth_multiplier.toFixed(4), growthNote) +
-      '<span class="op">\u00d7</span>' +
-      factor('Maturity', row.maturity_multiplier.toFixed(4), maturityNote) +
       '<span class="op">=</span>' +
       factor('Implied value', usd(row.implied_value_usd), usdFull(row.implied_value_usd) + ' for the whole token supply', ' out') +
       '</div>';
-    html += '<p class="note">This is the value the token would carry if the record stayed as it is. It is this page\'s own claim about a token that does not exist, not a forecast of when one is issued and not a price anyone quotes.</p>';
+    html += '<p class="note">The value is this page\'s own claim about a token that does not exist, not a forecast that one will be issued. ' +
+      'Resampling the ' + vf.n + ' live protocols ' + m.bootstrap_draws + ' times puts it between <b>' + usd(row.value_low) +
+      '</b> and <b>' + usd(row.value_high) + '</b>: the slope swings from draw to draw, so a single figure would overstate what the snapshot knows.</p>';
+
+    html += '<div class="cols" style="margin-top:14px">' +
+      '<div class="panel"><h3 class="section-h" style="margin-top:0">A second reading: does it look like a protocol that trades?</h3>' +
+      '<p class="note" style="margin-top:0">A logistic fit on TVL, seven-day growth, age and chain count scores how much like a live protocol this one looks. ' +
+      'It is kept beside the value and never multiplied into it.</p>' +
+      '<table class="mini"><tbody>' +
+      '<tr><td>Odds a token already trades</td><td>' + (row.odds_token * 100).toFixed(1) + '%</td></tr>' +
+      '<tr><td>Seven-day growth</td><td>' + pct(row.change_7d) + '</td></tr>' +
+      '<tr><td>Tracked for</td><td>' + days(row.age_days) + '</td></tr>' +
+      '<tr><td>Chains</td><td>' + row.chains.length + '</td></tr>' +
+      '</tbody></table></div>' +
+      '<div class="panel"><h3 class="section-h" style="margin-top:0">Its record in the snapshot</h3>' +
+      '<table class="mini"><tbody>' +
+      '<tr><td>TVL</td><td>' + usdFull(row.tvl_usd) + '</td></tr>' +
+      '<tr><td>Implied value over TVL</td><td>' + mult(row.implied_value_usd / row.tvl_usd) + '</td></tr>' +
+      '<tr><td>Listed</td><td>' + esc(row.listed_at || 'not recorded') + '</td></tr>' +
+      '<tr><td>Slug</td><td>' + esc(row.slug) + '</td></tr>' +
+      '</tbody></table></div></div>';
 
     html += '<h3 class="section-h">How to farm it before a token exists</h3>';
     html += '<div class="totals">' +
       '<span class="chip cost">' + row.farm_plan.length + ' steps</span>' +
-      (totals.capital === null ? '' : '<span class="chip cost">$' + totals.capital + ' of capital</span>') +
-      '<span class="chip cost">about $' + totals.gas + ' of gas in all</span>' +
-      (totals.hold === null ? '' : '<span class="chip time">' + totals.hold + ' days held</span>') +
+      '<span class="chip cost">$' + e.capital_usd + ' of capital</span>' +
+      '<span class="chip cost">$' + e.gas_usd.toFixed(2) + ' of gas in all</span>' +
+      '<span class="chip time">' + e.hold_days + ' days held</span>' +
+      '<span class="chip time">' + e.hours.toFixed(1) + ' hours of attention</span>' +
+      '<span class="chip ' + verdictClass(e.verdict) + '">net ' + (e.net_per_hour >= 0 ? '+' : '') + e.net_per_hour.toFixed(2) + ' an hour</span>' +
       '</div>';
+    html += '<p class="note">The return assumes a pool pays a tenth of the token\'s value to its farmers, split by capital against the capital that turned up to farm, ' +
+      'which is put at 5% of TVL. On those assumptions a ' + usdFull(e.capital_usd) + ' position in this protocol returns about <b>' + usdFull(e.gross_usd) +
+      '</b> against <b>' + usdFull(e.gas_usd) + '</b> of gas. Pay a fifth of that pool share instead and the hour is worth <b>' + e.net_per_hour_low.toFixed(2) +
+      '</b>; pay twice and it is worth <b>' + e.net_per_hour_high.toFixed(2) + '</b>. Those are assumptions, not forecasts: no points program is announced in this snapshot.</p>';
     html += '<ol class="plan">' + row.farm_plan.map(function (s, i) {
       return '<li><span class="step-n">' + (i + 1) + '</span><p class="step-t">' + esc(s.text) + '</p>' +
         '<span class="step-meta"><span class="chip cost">Cost: ' + esc(s.cost) + '</span>' +
         '<span class="chip time">Time: ' + esc(s.time) + '</span></span></li>';
     }).join('') + '</ol>';
-
-    html += '<h3 class="section-h">Where it sits</h3>';
-    html += '<div class="cols"><div class="panel"><table class="mini"><thead><tr><th>Peer set</th><th>Live peers</th><th>Multiple</th></tr></thead><tbody>' +
-      '<tr><td>' + esc(row.peer_category) + '</td><td>' + row.peer_count + '</td><td>' + mult(row.peer_multiple) + '</td></tr>' +
-      '<tr><td>The whole market</td><td>' + D.market_peers + '</td><td>' + mult(D.market_multiple) + '</td></tr>' +
-      '</tbody></table></div>' +
-      '<div class="panel"><table class="mini"><thead><tr><th>Record</th><th>Value</th></tr></thead><tbody>' +
-      '<tr><td>TVL</td><td>' + usdFull(row.tvl_usd) + '</td></tr>' +
-      '<tr><td>Seven-day change</td><td>' + pct(row.change_7d) + '</td></tr>' +
-      '<tr><td>Tracked for</td><td>' + days(row.age_days) + '</td></tr>' +
-      '<tr><td>Implied value over TVL</td><td>' + mult(row.implied_value_usd / row.tvl_usd) + '</td></tr>' +
-      '</tbody></table></div></div>';
 
     if (neighbours.length > 0) {
       html += '<h3 class="section-h">Next on the board</h3><div class="neighbours">' + neighbours.map(function (n) {
@@ -439,7 +450,8 @@
 
   function renderLive() {
     var html = '<h3 class="section-h">Protocols whose token already trades</h3>';
-    html += '<p class="note live">These ' + D.live_size + ' are the snapshot\'s largest live tokens by market cap. They are kept off the board on purpose: the market already prices them, so a model has nothing to add. Their multiples are what sets the peer multiple every pre-token row is priced at.</p>';
+    html += '<p class="note live">These ' + D.live.length + ' are the snapshot\'s largest live tokens by market cap. They are kept off the board on purpose: the market already prices them, so a model has nothing to add. ' +
+      'They are also the evidence: the size curve every pre-token row is priced on is fitted on these ' + D.value_fit.n + ' protocols, and the last two columns show what the fit guessed for each one and how far off it landed.</p>';
     html += '<div class="table-wrap"><table><thead><tr>' +
       '<th class="num"><span class="sort">#</span></th>' +
       '<th><span class="sort">Protocol</span></th>' +
@@ -447,15 +459,18 @@
       '<th class="num"><span class="sort">TVL</span></th>' +
       '<th class="num"><span class="sort">Market cap</span></th>' +
       '<th class="num"><span class="sort">Market cap over TVL</span></th>' +
-      '<th class="num"><span class="sort">7d</span></th>' +
+      '<th class="num"><span class="sort">What the curve fitted</span></th>' +
+      '<th class="num"><span class="sort">Off by</span></th>' +
       '</tr></thead><tbody>' + D.live.map(function (l, i) {
+        var off = Math.abs(Math.log10(l.mcap_usd / l.predicted_usd));
         return '<tr><td class="num rank">' + (i + 1) + '</td>' +
           '<td class="proto"><span class="name">' + esc(l.name) + '</span><span class="sub">' + esc(chainsText(l.chains)) + '</span></td>' +
           '<td>' + esc(l.category || 'Uncategorised') + '</td>' +
           '<td class="num">' + usd(l.tvl_usd) + '</td>' +
           '<td class="num">' + usd(l.mcap_usd) + '</td>' +
           '<td class="num">' + mult(l.multiple) + '</td>' +
-          '<td class="num ' + signClass(l.change_7d) + '">' + (l.change_7d === null ? '\u2014' : pct(l.change_7d)) + '</td></tr>';
+          '<td class="num">' + usd(l.predicted_usd) + '</td>' +
+          '<td class="num">' + factorOf(off) + '</td></tr>';
       }).join('') + '</tbody></table></div>';
     view.innerHTML = html;
   }
@@ -464,44 +479,77 @@
 
   function renderModel() {
     var m = D.model;
+    var vf = D.value_fit;
+    var of = D.odds_fit;
+    var v = D.validation;
+    var oc = D.odds_check;
+
     var html = '<h3 class="section-h">The model, in one line</h3>';
-    html += '<div class="formula">implied value = TVL \u00d7 peer multiple \u00d7 pre-token discount \u00d7 growth \u00d7 maturity</div>';
-    html += '<p class="note">TVL alone is not value. A lending market and a liquid staking pool holding the same TVL carry very different tokens, and this snapshot says so: the ' +
-      D.market_peers + ' protocols that already trade price a dollar of TVL anywhere from ' +
-      mult(Math.min.apply(null, D.peer_table.map(function (p) { return p.multiple; }))) + ' to ' +
-      mult(Math.max.apply(null, D.peer_table.map(function (p) { return p.multiple; }))) +
-      ' depending on the category. So each pre-token protocol is priced against its own category\'s live peers, never against a flat multiple and never against a list of names.</p>';
+    html += '<div class="formula">implied value = 10<sup>intercept + slope \u00d7 log10 TVL</sup> \u00d7 pre-token discount</div>';
+    html += '<p class="note">TVL alone is not value, but it is not a flat multiple of value either. Across the ' + vf.n +
+      ' protocols in this snapshot that already trade, the median market cap over TVL falls from about 0.65 for the smallest to about 0.03 for the largest. ' +
+      'So the model fits a line through those ' + vf.n + ' points in log space and prices every pre-token protocol on it. No protocol name is ever special-cased.</p>';
+
+    html += '<h3 class="section-h">Did the fit earn its place? Cross-validation</h3>';
+    html += '<p class="note">Each of the ' + v.folds + ' folds fits on four fifths of the live protocols and predicts the fifth it never saw. The flat multiple is the model the starter shipped, scored the same way. ' +
+      'The third row is the fit this model tried first, with seven-day growth and age added: it does worse, so those terms were dropped from the value and kept only in the odds.</p>';
+    html += '<div class="table-wrap"><table><thead><tr>' +
+      '<th><span class="sort">Specification</span></th>' +
+      '<th class="num"><span class="sort">Median error, out of sample</span></th>' +
+      '<th class="num"><span class="sort">R\u00b2, out of sample</span></th>' +
+      '<th class="num"><span class="sort">Pairs ordered as the market does</span></th>' +
+      '</tr></thead><tbody>' +
+      [v.curve, v.flat, v.richer].map(function (s, i) {
+        return '<tr class="' + (i === 0 ? 'win' : '') + '"><td>' + esc(s.name) + (i === 0 ? ' <span class="chip good">shipped</span>' : '') + '</td>' +
+          '<td class="num">' + s.mae.toFixed(3) + ' <span class="sub">(' + factorOf(s.mae) + ')</span></td>' +
+          '<td class="num">' + s.r2.toFixed(3) + '</td>' +
+          '<td class="num">' + (s.concordance * 100).toFixed(1) + '%</td></tr>';
+      }).join('') +
+      '</tbody></table></div>';
+    html += '<p class="note">A median error of ' + v.curve.mae.toFixed(3) + ' in log10 units is a factor of ' + factorOf(v.curve.mae) +
+      ' on market cap, which is wide. That is the honest state of it: TVL explains a real part of value and leaves a real part unexplained. ' +
+      'The flat multiple explains nothing at all out of sample (' + v.flat.r2.toFixed(3) + '), which is why it is not used.</p>';
 
     html += '<div class="cols" style="margin-top:16px">';
-    html += '<div class="panel"><h3 class="section-h" style="margin-top:0">Constants</h3><table class="mini"><tbody>' +
+    html += '<div class="panel"><h3 class="section-h" style="margin-top:0">The value fit</h3><table class="mini"><tbody>' +
+      '<tr><td>Intercept</td><td>' + vf.coef[0].toFixed(4) + '</td></tr>' +
+      '<tr><td>Slope on log10 TVL</td><td>' + vf.coef[1].toFixed(4) + '</td></tr>' +
+      '<tr><td>Fitted on</td><td>' + vf.n + ' live protocols</td></tr>' +
+      '<tr><td>Residual spread</td><td>' + vf.sigma.toFixed(3) + ' in log10 units</td></tr>' +
+      '<tr><td>R\u00b2 in sample</td><td>' + vf.r2.toFixed(3) + '</td></tr>' +
+      '<tr><td>Down-weighted by Huber</td><td>' + (vf.downweighted * 100).toFixed(1) + '% of points</td></tr>' +
       '<tr><td>Pre-token discount</td><td>' + m.pre_token_discount + '</td></tr>' +
-      '<tr><td>Growth weight</td><td>' + m.growth_weight + '</td></tr>' +
-      '<tr><td>Growth floor and cap</td><td>' + m.growth_floor + '% to +' + m.growth_cap + '%</td></tr>' +
-      '<tr><td>Maturity</td><td>' + m.maturity_floor + ' rising by ' + m.maturity_range + ' over ' + m.maturity_days + ' days</td></tr>' +
-      '<tr><td>Age when no listing date</td><td>' + m.unknown_age_days + ' days</td></tr>' +
-      '<tr><td>Peers before a category stands alone</td><td>' + m.min_peers + '</td></tr>' +
       '<tr><td>Model version</td><td>' + esc(D.model_version) + '</td></tr>' +
-      '</tbody></table></div>';
-    html += '<div class="panel"><h3 class="section-h" style="margin-top:0">What each term does</h3><table class="mini"><tbody>' +
-      '<tr><td>Peer multiple</td><td>the median market cap over TVL of the live protocols in the same category, shrunk toward the market in log space when fewer than ' + m.min_peers + ' peers trade</td></tr>' +
-      '<tr><td>Pre-token discount</td><td>a protocol with no token is worth less than its live peers: dilution, and the risk that no token comes</td></tr>' +
-      '<tr><td>Growth</td><td>the seven-day TVL change, clamped and weighted, because a growing pool earns a better multiple</td></tr>' +
-      '<tr><td>Maturity</td><td>the longer a protocol has run with no token, the more of its value the market can already see</td></tr>' +
-      '</tbody></table></div>';
+      '</tbody></table>' +
+      '<p class="note">A slope under 1 is the whole point: value grows more slowly than TVL, so a protocol ten times larger is not worth ten times more.</p></div>';
+
+    html += '<div class="panel"><h3 class="section-h" style="margin-top:0">The odds fit, and its placebo</h3><table class="mini"><tbody>' +
+      '<tr><td>Terms</td><td>' + esc(of.terms.slice(1).join(', ')) + '</td></tr>' +
+      '<tr><td>Fitted on</td><td>' + of.n + ' protocols, ' + of.positives + ' of them live</td></tr>' +
+      '<tr><td>AUC in sample</td><td>' + oc.auc.toFixed(3) + '</td></tr>' +
+      '<tr><td>AUC on a shuffled label</td><td>' + oc.placeboAuc.toFixed(3) + '</td></tr>' +
+      '<tr><td>AUC held out</td><td>' + oc.heldOutAuc.toFixed(3) + ' on ' + oc.heldOutN + ' protocols</td></tr>' +
+      '<tr><td>Brier score</td><td>' + oc.brier.toFixed(4) + '</td></tr>' +
+      '<tr><td>Brier of always guessing the base rate</td><td>' + oc.baseBrier.toFixed(4) + '</td></tr>' +
+      '</tbody></table>' +
+      '<p class="note">The odds are a weak signal and the page says so: an AUC of ' + oc.auc.toFixed(3) + ' against ' + oc.placeboAuc.toFixed(3) + ' on a label with no signal at all, ' +
+      'and ' + oc.heldOutAuc.toFixed(3) + ' held out. It is shown beside the value, never multiplied into it.</p></div>';
     html += '</div>';
 
-    html += '<h3 class="section-h">What the market pays for a dollar of TVL</h3>';
+    html += '<h3 class="section-h">What the market pays for a dollar of TVL, by category</h3>';
     html += '<div class="table-wrap"><table><thead><tr>' +
       '<th><span class="sort">Category</span></th>' +
-      '<th class="num"><span class="sort">Live peers</span></th>' +
+      '<th class="num"><span class="sort">Live</span></th>' +
+      '<th class="num"><span class="sort">Pre-token</span></th>' +
       '<th class="num"><span class="sort">Median market cap over TVL</span></th>' +
-      '<th><span class="sort">How it is used</span></th>' +
-      '</tr></thead><tbody>' + D.peer_table.map(function (p) {
-        return '<tr><td>' + esc(p.category) + '</td><td class="num">' + p.peers + '</td>' +
-          '<td class="num">' + mult(p.multiple) + '</td>' +
-          '<td>' + (p.blended ? 'shrunk toward the market: only ' + p.peers + ' of ' + D.model.min_peers + ' peers' : 'used as it stands') + '</td></tr>';
+      '</tr></thead><tbody>' + D.category_stats.map(function (c) {
+        return '<tr><td>' + esc(c.category) + '</td><td class="num">' + c.live + '</td>' +
+          '<td class="num">' + c.pre + '</td>' +
+          '<td class="num">' + (c.live > 0 ? mult(c.median_multiple) : 'no live peer') + '</td></tr>';
       }).join('') + '</tbody></table></div>';
-    html += '<p class="note">A protocol that records no token may still have one its record does not carry. Read every row as a protocol DefiLlama lists without a token, never as proof that no token exists.</p>';
+    html += '<p class="note">These medians are shown for reading, not for pricing: the shipped model uses one curve across every category, because splitting ' + vf.n +
+      ' live protocols across this many categories leaves most of them too thin to fit. A protocol that records no token may still have one its record does not carry; ' +
+      'read every row as a protocol DefiLlama lists without a token, never as proof that no token exists.</p>';
     view.innerHTML = html;
   }
 
@@ -516,6 +564,7 @@
       '<span>snapshot <b>' + esc(D.as_of) + '</b></span>' +
       '<span>source <b>' + esc(D.source.replace(/^DefiLlama\s+/, 'DefiLlama, ')) + '</b></span>' +
       '<span>watchlist floor <b>' + usd(D.floor_usd) + '</b></span>' +
+      '<span>fitted on <b>' + D.value_fit.n + ' live tokens</b></span>' +
       '<span>model <b>' + esc(D.model_version) + '</b></span>';
     footEl.innerHTML = 'Implied value is this page\'s own claim about a token that does not exist yet, never one make.fun makes, and never a forecast that a token will be issued. ' +
       'A protocol that records no token may still have one. Every figure comes from the sealed snapshot of ' + esc(D.as_of) + '; nothing here is fetched.';
@@ -546,9 +595,10 @@
     var id = e.target.id;
     if (id === 'f-cat') setFilter({ cat: e.target.value });
     else if (id === 'f-chain') setFilter({ chain: e.target.value });
-    else if (id === 'f-min') setFilter({ min: Number(e.target.value) });
+    else if (id === 'f-min') setFilter({ min: Number(e.target.value) || 0 });
     else if (id === 'f-watch') setFilter({ watch: e.target.checked });
     else if (id === 'f-grow') setFilter({ grow: e.target.checked });
+    else if (id === 'f-worth') setFilter({ worth: e.target.checked });
   });
 
   view.addEventListener('click', function (e) {
@@ -561,7 +611,12 @@
     }
     if (e.target.id === 'f-reset') {
       Object.keys(state).forEach(function (k) {
-        if (k !== 'view' && k !== 'arg') state[k] = k === 'min' ? 0 : k === 'sort' ? 'implied' : k === 'dir' ? 'desc' : k === 'watch' || k === 'grow' ? false : '';
+        if (k === 'view' || k === 'arg') return;
+        if (k === 'min') state[k] = 0;
+        else if (k === 'sort') state[k] = 'implied';
+        else if (k === 'dir') state[k] = 'desc';
+        else if (k === 'watch' || k === 'grow' || k === 'worth') state[k] = false;
+        else state[k] = '';
       });
       history.replaceState(null, '', hashFor());
       renderBoard();

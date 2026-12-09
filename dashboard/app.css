@@ -141,6 +141,7 @@ a { color: inherit; }
 .stat .n { display: block; margin-top: 4px; font-size: 12.5px; color: var(--ink-2); line-height: 1.4; }
 
 .stat.claim .v { color: var(--accent); }
+.stat.proof .v { color: var(--live); }
 
 /* ---------- filter bar ---------- */
 
@@ -308,8 +309,9 @@ td.rank { width: 52px; color: var(--ink-3); font: 600 13px var(--mono); }
   white-space: nowrap;
 }
 
-.claim-cell { min-width: 150px; }
+.claim-cell { min-width: 168px; }
 .claim-cell .v { font-weight: 650; color: var(--accent); }
+.claim-cell .rng { display: block; margin-top: 2px; font-size: 11.5px; color: var(--ink-3); }
 
 .bar { display: block; height: 4px; margin-top: 5px; background: var(--line-2); border-radius: 2px; overflow: hidden; }
 .bar i { display: block; height: 100%; background: var(--accent-2); border-radius: 2px; }
@@ -333,9 +335,21 @@ td.rank { width: 52px; color: var(--ink-3); font: 600 13px var(--mono); }
 .chip.live { border-color: #bcdcd7; background: var(--live-soft); color: var(--live); }
 .chip.cost { border-color: #e6d6c3; background: #fdf4ea; color: #7a3d10; }
 .chip.time { border-color: #cfd6e2; background: #f1f4f9; color: #334566; }
+.chip.good { border-color: #b8d8c2; background: #edf6f0; color: #1a6b3c; }
+.chip.mid { border-color: #e6d6c3; background: #fdf4ea; color: #7a3d10; }
+.chip.bad { border-color: var(--line); background: var(--paper); color: var(--ink-3); }
 
 .plan-cell { white-space: nowrap; }
 .plan-cell .chip + .chip { margin-left: 4px; }
+
+.plan-cell .net { display: block; font-weight: 650; }
+.plan-cell .net.good { color: #1a6b3c; }
+.plan-cell .net.mid { color: #7a3d10; }
+.plan-cell .net.bad { color: var(--ink-3); }
+.plan-cell .sub { display: block; margin-top: 2px; font-size: 11.5px; color: var(--ink-3); }
+
+tbody tr.win td { background: var(--accent-soft); }
+tbody tr.win td:first-child { box-shadow: inset 3px 0 0 var(--accent-2); }
 
 /* ---------- detail view ---------- */
 

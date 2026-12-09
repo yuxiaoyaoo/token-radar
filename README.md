@@ -6,13 +6,17 @@
 
 A token launch radar over DefiLlama's sealed snapshot. It ranks 200 protocols that record no token by the value a token would carry if the record stayed as it is, and gives each one a seven-step farm plan with what every step costs and how long it takes.
 
-The model does not price TVL at a flat multiple. It measures what the market already pays for a dollar of TVL in each category, from the 128 protocols in the snapshot that do trade, and prices a pre-token protocol against its own peers:
+The model does not price TVL at a flat multiple. Across the 128 protocols in the snapshot that already trade, the median market cap over TVL falls from about 0.65 for the smallest to about 0.03 for the largest, so value follows a size curve and not a constant. The model fits that curve from those 128 protocols by Huber IRLS, so one protocol trading at 400x its TVL cannot drag the line:
 
 ```
-implied value = TVL x peer multiple x pre-token discount x growth x maturity
+implied value = 10^(7.0506 + 0.4691 x log10 TVL) x pre-token discount
 ```
 
-The peer multiple is the median market cap over TVL of the live protocols in the same category, shrunk toward the whole-market median in log space when fewer than three peers trade, so a single outlier cannot carry a category. The page is static: `main.ts` writes `data.js` beside it, and `dashboard/` renders the board, a detail view per protocol, the live tokens set aside and the model's own notes with no network.
+A slope under 1 is the whole point: value grows more slowly than TVL, so a protocol ten times larger is not worth ten times more.
+
+The fit was checked, and the page shows the check. Five-fold cross-validation scores it at R² 0.150 against -0.003 for the flat multiple the starter shipped; adding seven-day growth and age makes it worse (0.118), so those terms were dropped from the value. A separate logistic fit on TVL, growth, age and chain count scores how much like a live protocol each row looks, and is shown beside the value rather than multiplied into it. Every row also carries a bootstrap range: resampling the live protocols 400 times swings the slope from about 0.25 to 0.69, so a single figure would overstate what the snapshot knows.
+
+The page is static: `main.ts` writes `data.js` beside it, and `dashboard/` renders the board, a detail view per protocol, the live tokens set aside and the model's own notes with no network.
 
 ## Run it
 
