@@ -155,6 +155,12 @@ a { color: inherit; }
 }
 .checks span::before { content: '\2713 '; font-weight: 700; }
 
+.hd-note {
+  font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+  color: var(--ink-3); margin: 0 0 6px;
+}
+.mini p.note { font-size: 11.5px; margin-top: 8px; }
+
 .stat {
   background: var(--card);
   border: 1px solid var(--line);
@@ -485,7 +491,8 @@ tbody tr.win td:first-child { box-shadow: inset 3px 0 0 var(--accent-2); }
 
 .mini { width: 100%; font-size: 13.5px; }
 .mini th { text-align: left; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3); padding: 6px 10px; border-bottom: 1px solid var(--line); }
-.mini td { padding: 7px 10px; border-bottom: 1px solid var(--line-2); }
+.mini td { padding: 4px 9px; border-bottom: 1px solid var(--line-2); }
+.mini th { padding: 5px 9px; }
 
 .note {
   margin: 14px 0 0;

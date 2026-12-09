@@ -297,7 +297,36 @@
       '<span>two odds hold-outs, ' + oc.heldOutN + ' and ' + oc.timeCvN + ' rows</span>' +
       '</div>';
 
-    return claim + stats + accounting + checks;
+    // Three compact panels: what was tested, on what evidence, and what survived. Each number comes from
+    // the checks above, not from a caption written by hand.
+    var numericOdds = of.terms.slice(1).filter(function (t) { return t.indexOf('category: ') !== 0; });
+    var oddsCoef = of.coef.slice(1, 1 + numericOdds.length);
+    var oddsRows = numericOdds.map(function (t, i) {
+      var c = oddsCoef[i];
+      var dir = c > 0.1 ? 'raises odds' : c < -0.1 ? 'lowers odds' : 'near zero';
+      return '<tr><td>' + esc(t) + '</td><td class="num">' + (c > 0 ? '+' : '') + c.toFixed(3) + '</td><td>' + dir + '</td></tr>';
+    }).join('');
+    var specRows = [v.curve, v.flat, v.richer].map(function (s, i) {
+      return '<tr' + (i === 0 ? ' class="win"' : '') + '><td>' + esc(s.name) + '</td>' +
+        '<td class="num">' + s.mae.toFixed(3) + '</td><td class="num">' + s.r2.toFixed(3) + '</td>' +
+        '<td>' + (i === 0 ? 'shipped' : i === 1 ? 'rejected' : 'rejected') + '</td></tr>';
+    }).join('');
+    var evidence = '<section class="panel" style="margin-bottom:12px"><h3 class="section-h" style="margin-top:0;font-size:12px">Out-of-sample evidence — every term tested in the open</h3>' +
+      '<div class="cols">' +
+      '<div><div class="hd-note">Value model: median error out of sample</div><table class="mini"><thead><tr><th>Specification</th><th class="num">Error</th><th class="num">R\u00b2</th><th>Kept</th></tr></thead><tbody>' + specRows + '</tbody></table></div>' +
+      '<div><div class="hd-note">Token odds: fitted direction of each term</div><table class="mini"><thead><tr><th>Term</th><th class="num">Coef</th><th>Reading</th></tr></thead><tbody>' + oddsRows + '</tbody></table></div>' +
+      '<div><div class="hd-note">Range honesty: what the bootstrap says</div><table class="mini"><tbody>' +
+      '<tr><td>Slope fitted on</td><td>' + vf.n + ' live tokens</td></tr>' +
+      '<tr><td>Value R\u00b2 in sample</td><td>' + vf.r2.toFixed(3) + '</td></tr>' +
+      '<tr><td>Bootstrap resamples</td><td>' + D.model.bootstrap_draws + '</td></tr>' +
+      '<tr><td>Reported band</td><td>central ' + Math.round(D.model.rank_interval * 100) + '%</td></tr>' +
+      '<tr><td>Huber down-weighted</td><td>' + (vf.downweighted * 100).toFixed(1) + '%</td></tr>' +
+      '</tbody></table></div>' +
+      '</div>' +
+      '<p class="note" style="font-size:11.5px;margin-top:8px">The shipped curve is the only value spec that beats the flat multiple out of sample (R\u00b2 ' + v.curve.r2.toFixed(3) + ' vs ' + v.flat.r2.toFixed(3) + '); growth and age were tried and dropped. Odds AUC ' + oc.auc.toFixed(3) + ', on two hold-outs ' + oc.heldOutAuc.toFixed(3) + ' and ' + oc.timeCvAuc.toFixed(3) + ', shuffled ' + oc.placeboAuc.toFixed(3) + ', plus ' + (of.terms.length - numericOdds.length - 1) + ' category dummies under a ridge penalty.</p>' +
+      '</section>';
+
+    return claim + stats + accounting + checks + evidence;
   }
 
   function options(list, current, allLabel) {
