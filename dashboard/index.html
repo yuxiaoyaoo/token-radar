@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar: protocols that record no token, ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap masthead-top">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <div class="brand-text">
+        <h1>Token Radar</h1>
+        <p class="tagline">Protocols that record no token yet, ranked by what a token would be worth if the record stayed as it is, each with the steps to farm it.</p>
+      </div>
+    </div>
+    <nav class="tabs" id="tabs" aria-label="Views">
+      <a href="#/board" data-view="board">Board</a>
+      <a href="#/live" data-view="live">Live tokens</a>
+      <a href="#/model" data-view="model">The model</a>
+    </nav>
+  </div>
+  <div class="wrap meta" id="meta"></div>
+</header>
+
+<main id="view" class="wrap" tabindex="-1"></main>
+
+<footer class="wrap foot" id="foot"></footer>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
